@@ -1,0 +1,63 @@
+name: Verify
+
+on:
+  push:
+    branches: ['main']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Validate tracked files
+        run: |
+          python3 - <<'PYTHON'
+          from html.parser import HTMLParser
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          import subprocess
+
+          files = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
+          checked = 0
+          for name in files:
+              path = Path(name)
+              if not path.is_file() or path.is_symlink() or 'node_modules' in path.parts:
+                  continue
+              if path.suffix not in ('.js', '.html', '.md', '.svg'):
+                  continue
+              text = path.read_text(encoding='utf-8-sig')
+              if any(line.startswith(('<<<<<<< ', '>>>>>>> ')) for line in text.splitlines()):
+                  raise ValueError(f'Unresolved conflict in {name}')
+              checked += 1
+              if path.suffix == '.js':
+                  subprocess.run(['node', '--check', name], check=True)
+              if path.suffix == '.html':
+                  parser = HTMLParser()
+                  parser.feed(text)
+                  parser.close()
+                  if '<' not in text or '>' not in text:
+                      raise ValueError(f'No markup in {name}')
+              if path.suffix == '.md':
+                  if not text.strip():
+                      raise ValueError(f'Empty document in {name}')
+              if path.suffix == '.svg':
+                  ET.fromstring(text)
+          if not checked:
+              raise ValueError('No files checked')
+          print(f'Validated {checked} tracked files')
+          PYTHON
